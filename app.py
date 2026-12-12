@@ -3,8 +3,9 @@ Pitch Practice Partner — AI Interview & Communication Simulator
 Phase 6: Explainable Feedback Engine
 """
 
+import html
 import streamlit as st
-from typing import Optional
+from typing import Any, Optional
 
 from src.scenarios.scenario_manager import ScenarioManager
 from src.scenarios.scenario_models import (
@@ -215,6 +216,13 @@ CUSTOM_CSS = """
 """
 
 
+def _esc(value: Any) -> str:
+    """Escape untrusted dynamic text before inserting into HTML templates."""
+    if value is None:
+        return ""
+    return html.escape(str(value), quote=True)
+
+
 def init_session_state() -> None:
     """Initialize application session state variables."""
     if "nav_page" not in st.session_state:
@@ -312,8 +320,8 @@ def render_sidebar() -> None:
         st.markdown(
             f"""
             <div class="{badge_class}">
-                <strong>⚡ {status.name.upper()}</strong><br>
-                <small style="color: #666;">Model: {status.model_name}</small>
+                <strong>⚡ {_esc(status.name.upper())}</strong><br>
+                <small style="color: #666;">Model: {_esc(status.model_name)}</small>
             </div>
             """,
             unsafe_allow_html=True,
@@ -349,7 +357,7 @@ def render_home_page(scenario_mgr: ScenarioManager) -> None:
     st.markdown(
         f"""
         <div class="banner-demo">
-            <strong>ℹ️ Active Engine:</strong> Operating in <strong>{status.name}</strong> mode with 
+            <strong>ℹ️ Active Engine:</strong> Operating in <strong>{_esc(status.name)}</strong> mode with
             integrated <strong>Explainable Feedback Engine</strong> and <strong>Session History & Analytics (Phase 7)</strong>. 
             Complete realistic simulations, receive transparent WHAT / WHY / EVIDENCE / IMPACT / ACTION guidance, 
             and track your longitudinal progress over time.
@@ -479,11 +487,11 @@ def render_practice_page(scenario_mgr: ScenarioManager) -> None:
             st.markdown(
                 f"""
                 <div class="metric-card">
-                    <h3>{MODE_ICONS.get(scenario.mode, '🎯')} {scenario.name}</h3>
-                    <span class="mode-badge">{scenario.mode}</span>
-                    <span class="diff-badge">{DIFFICULTY_BADGES.get(scenario.difficulty, scenario.difficulty)}</span>
-                    <p style="margin-top: 12px; font-size: 1.05rem;">{scenario.description}</p>
-                    <p><strong>🎯 Candidate Goal:</strong> {scenario.conversation_goal or scenario.objective}</p>
+                    <h3>{_esc(MODE_ICONS.get(scenario.mode, '🎯'))} {_esc(scenario.name)}</h3>
+                    <span class="mode-badge">{_esc(scenario.mode)}</span>
+                    <span class="diff-badge">{_esc(DIFFICULTY_BADGES.get(scenario.difficulty, scenario.difficulty))}</span>
+                    <p style="margin-top: 12px; font-size: 1.05rem;">{_esc(scenario.description)}</p>
+                    <p><strong>🎯 Candidate Goal:</strong> {_esc(scenario.conversation_goal or scenario.objective)}</p>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -493,17 +501,17 @@ def render_practice_page(scenario_mgr: ScenarioManager) -> None:
             st.markdown(
                 f"""
                 <div class="persona-card">
-                    <h4>🤖 Simulated AI Persona: {persona.name} <small style="color: #6366f1;">({persona.role})</small></h4>
-                    <p><em>"{persona.background}"</em></p>
+                    <h4>🤖 Simulated AI Persona: {_esc(persona.name)} <small style="color: #6366f1;">({_esc(persona.role)})</small></h4>
+                    <p><em>"{_esc(persona.background)}"</em></p>
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px;">
                         <div>
-                            <strong>🧠 Personality:</strong> {persona.personality}<br>
-                            <strong>🗣️ Style:</strong> {persona.communication_style}<br>
-                            <strong>⚡ Persona Difficulty:</strong> {persona.difficulty}
+                            <strong>🧠 Personality:</strong> {_esc(persona.personality)}<br>
+                            <strong>🗣️ Style:</strong> {_esc(persona.communication_style)}<br>
+                            <strong>⚡ Persona Difficulty:</strong> {_esc(persona.difficulty)}
                         </div>
                         <div>
-                            <strong>🎯 Persona Objective:</strong> {persona.objective}<br>
-                            <strong>📚 Knowledge Level:</strong> {persona.knowledge_level}
+                            <strong>🎯 Persona Objective:</strong> {_esc(persona.objective)}<br>
+                            <strong>📚 Knowledge Level:</strong> {_esc(persona.knowledge_level)}
                         </div>
                     </div>
                 </div>
@@ -925,8 +933,8 @@ def render_evaluation_report(
         <div class="score-hero-card">
             <h1 style="font-size: 3rem; margin: 0; color: #1e40af;">{evaluation.overall_score:.1f} <span style="font-size: 1.5rem; color: #64748b;">/ {evaluation.max_score:.0f}</span></h1>
             <p style="font-size: 1.15rem; margin-top: 8px; font-weight: 600; color: #1e293b;">Overall Performance Score</p>
-            <span class="mode-badge">{evaluation.mode}</span>
-            <span class="diff-badge">{evaluation.difficulty}</span>
+            <span class="mode-badge">{_esc(evaluation.mode)}</span>
+            <span class="diff-badge">{_esc(evaluation.difficulty)}</span>
         </div>
         """,
         unsafe_allow_html=True,
@@ -939,7 +947,7 @@ def render_evaluation_report(
             f"""
             <div class="feedback-card" style="border-left: 4px solid #3b82f6;">
                 <h4 style="margin: 0 0 6px 0; color: #1e40af;">💡 Executive Feedback Summary</h4>
-                <p style="margin: 0; font-size: 0.98rem; line-height: 1.5;">{feedback.overall_summary}</p>
+                <p style="margin: 0; font-size: 0.98rem; line-height: 1.5;">{_esc(feedback.overall_summary)}</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -960,10 +968,10 @@ def render_evaluation_report(
                 st.markdown(
                     f"""
                     <div class="feedback-card" style="height: 100%;">
-                        <span class="{badge_cls}">{act.priority}</span>
-                        <h4 style="margin: 8px 0 6px 0; font-size: 1.05rem;">{act.title}</h4>
+                        <span class="{badge_cls}">{_esc(act.priority)}</span>
+                        <h4 style="margin: 8px 0 6px 0; font-size: 1.05rem;">{_esc(act.title)}</h4>
                         <div class="action-callout">
-                            <strong>Guideline:</strong> {act.action}
+                            <strong>Guideline:</strong> {_esc(act.action)}
                         </div>
                     </div>
                     """,
@@ -980,17 +988,17 @@ def render_evaluation_report(
                 st.markdown(
                     f"""
                     <div class="strength-item" style="margin-bottom: 12px; padding: 12px 14px;">
-                        <h4 style="margin: 0 0 4px 0; color: #065f46;">✓ {s.title}</h4>
-                        <p style="margin: 0 0 4px 0; font-size: 0.9rem;"><strong>WHAT:</strong> {s.what}</p>
-                        <p style="margin: 0 0 4px 0; font-size: 0.85rem; color: #047857;"><strong>EVIDENCE:</strong> <em>{s_evi}</em></p>
-                        <p style="margin: 0; font-size: 0.85rem; color: #475569;"><strong>IMPACT:</strong> {s.impact}</p>
+                        <h4 style="margin: 0 0 4px 0; color: #065f46;">✓ {_esc(s.title)}</h4>
+                        <p style="margin: 0 0 4px 0; font-size: 0.9rem;"><strong>WHAT:</strong> {_esc(s.what)}</p>
+                        <p style="margin: 0 0 4px 0; font-size: 0.85rem; color: #047857;"><strong>EVIDENCE:</strong> <em>{_esc(s_evi)}</em></p>
+                        <p style="margin: 0; font-size: 0.85rem; color: #475569;"><strong>IMPACT:</strong> {_esc(s.impact)}</p>
                     </div>
                     """,
                     unsafe_allow_html=True,
                 )
         else:
             for s in evaluation.strengths:
-                st.markdown(f'<div class="strength-item">✓ {s}</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="strength-item">✓ {_esc(s)}</div>', unsafe_allow_html=True)
 
     with col_imp:
         st.markdown("### 📈 Key Actionable Improvement Areas")
@@ -1006,14 +1014,14 @@ def render_evaluation_report(
                     f"""
                     <div class="improve-item" style="margin-bottom: 12px; padding: 12px 14px;">
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                            <h4 style="margin: 0; color: #92400e;">⚡ {imp.title}</h4>
-                            <span class="{badge_cls}">{imp.priority}</span>
+                            <h4 style="margin: 0; color: #92400e;">⚡ {_esc(imp.title)}</h4>
+                            <span class="{badge_cls}">{_esc(imp.priority)}</span>
                         </div>
-                        <p style="margin: 0 0 4px 0; font-size: 0.9rem;"><strong>WHAT:</strong> {imp.what}</p>
-                        <p style="margin: 0 0 4px 0; font-size: 0.85rem; color: #92400e;"><strong>WHY:</strong> {imp.why}</p>
-                        <p style="margin: 0 0 6px 0; font-size: 0.85rem; color: #475569;"><strong>EVIDENCE:</strong> <em>{imp_evi}</em></p>
+                        <p style="margin: 0 0 4px 0; font-size: 0.9rem;"><strong>WHAT:</strong> {_esc(imp.what)}</p>
+                        <p style="margin: 0 0 4px 0; font-size: 0.85rem; color: #92400e;"><strong>WHY:</strong> {_esc(imp.why)}</p>
+                        <p style="margin: 0 0 6px 0; font-size: 0.85rem; color: #475569;"><strong>EVIDENCE:</strong> <em>{_esc(imp_evi)}</em></p>
                         <div class="action-callout" style="margin-top: 4px; padding: 8px 10px;">
-                            <strong style="color: #1e40af;">ACTION:</strong> {imp.action}
+                            <strong style="color: #1e40af;">ACTION:</strong> {_esc(imp.action)}
                         </div>
                     </div>
                     """,
@@ -1021,7 +1029,7 @@ def render_evaluation_report(
                 )
         else:
             for imp in evaluation.improvement_areas:
-                st.markdown(f'<div class="improve-item">⚡ {imp}</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="improve-item">⚡ {_esc(imp)}</div>', unsafe_allow_html=True)
 
     # 5. Detailed Dimension Breakdown & Explainable Feedback
     st.markdown("---")
@@ -1073,7 +1081,7 @@ def render_evaluation_report(
                     st.markdown(
                         f"""
                         <div class="action-callout">
-                            <strong style="color: #1e40af;">🚀 ACTION FOR NEXT SESSION:</strong> {item.action}
+                            <strong style="color: #1e40af;">🚀 ACTION FOR NEXT SESSION:</strong> {_esc(item.action)}
                         </div>
                         """,
                         unsafe_allow_html=True,
@@ -1152,8 +1160,8 @@ def render_conversation_analysis_report(analysis: ConversationAnalysis) -> None:
             st.markdown(
                 f"""
                 <div class="evidence-card">
-                    <strong>{status_icon} Turn {q.turn_number}:</strong> <em>\"{q.question_text}\"</em><br>
-                    <small><strong>Topic:</strong> {q.detected_topic} | <strong>Alignment:</strong> {q.status.replace('_', ' ').capitalize()}</small>
+                    <strong>{status_icon} Turn {_esc(q.turn_number)}:</strong> <em>\"{_esc(q.question_text)}\"</em><br>
+                    <small><strong>Topic:</strong> {_esc(q.detected_topic)} | <strong>Alignment:</strong> {_esc(q.status.replace('_', ' ').capitalize())}</small>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -1166,7 +1174,7 @@ def render_conversation_analysis_report(analysis: ConversationAnalysis) -> None:
             st.markdown("#### ✅ Covered Expected Topics")
             if analysis.covered_expected_topics:
                 for topic in analysis.covered_expected_topics:
-                    st.markdown(f'<span class="tag-chip">✓ {topic}</span>', unsafe_allow_html=True)
+                    st.markdown(f'<span class="tag-chip">✓ {_esc(topic)}</span>', unsafe_allow_html=True)
             else:
                 st.write("No configured expected topics detected.")
 
@@ -1174,7 +1182,7 @@ def render_conversation_analysis_report(analysis: ConversationAnalysis) -> None:
             st.markdown("#### ⏳ Expected Topics Not Detected")
             if analysis.missing_expected_topics:
                 for topic in analysis.missing_expected_topics:
-                    st.markdown(f'<span class="tag-missing">✗ {topic}</span>', unsafe_allow_html=True)
+                    st.markdown(f'<span class="tag-missing">✗ {_esc(topic)}</span>', unsafe_allow_html=True)
             else:
                 st.write("All expected topics detected in candidate responses.")
 
@@ -1311,10 +1319,10 @@ def render_history_page() -> None:
                 <div class="metric-card" style="margin-bottom: 12px; padding: 16px 20px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;">
                         <div>
-                            <span class="mode-badge">{mode_icon} {s.mode}</span>
-                            <span class="diff-badge">{s.difficulty}</span>
-                            <h3 style="margin: 8px 0 4px 0;">{s.scenario_name}</h3>
-                            <small style="color: #64748b;">Interviewer: <strong>{s.persona_name}</strong> • Completed: {s.formatted_date} • Turns: {s.turn_count} • Duration: {s.formatted_duration}</small>
+                            <span class="mode-badge">{_esc(mode_icon)} {_esc(s.mode)}</span>
+                            <span class="diff-badge">{_esc(s.difficulty)}</span>
+                            <h3 style="margin: 8px 0 4px 0;">{_esc(s.scenario_name)}</h3>
+                            <small style="color: #64748b;">Interviewer: <strong>{_esc(s.persona_name)}</strong> • Completed: {_esc(s.formatted_date)} • Turns: {_esc(s.turn_count)} • Duration: {_esc(s.formatted_duration)}</small>
                         </div>
                         <div style="text-align: right; min-width: 140px;">
                             <div style="font-size: 2.2rem; font-weight: 700; color: #1e40af;">{s.overall_score:.1f} <span style="font-size: 1rem; color: #64748b;">/ 100</span></div>
@@ -1360,17 +1368,23 @@ def render_historical_session_detail(session_id: str) -> None:
     )
 
     # Historical Score Hero Card
-    inter_badge_str = f'<span class="mode-badge" style="background-color: #fef3c7; color: #92400e;">🎙️ {session.interaction_mode.capitalize()}</span>' if getattr(session, "interaction_mode", "text") == "voice" else '<span class="mode-badge">⌨️ Text</span>'
+    inter_mode_raw = getattr(session, "interaction_mode", "text") or "text"
+    inter_mode_display = _esc(inter_mode_raw.capitalize())
+    inter_badge_str = (
+        f'<span class="mode-badge" style="background-color: #fef3c7; color: #92400e;">🎙️ {inter_mode_display}</span>'
+        if inter_mode_raw == "voice"
+        else '<span class="mode-badge">⌨️ Text</span>'
+    )
     st.markdown(
         f"""
         <div class="score-hero-card">
             <h1 style="font-size: 3rem; margin: 0; color: #1e40af;">{session.overall_score:.1f} <span style="font-size: 1.5rem; color: #64748b;">/ {session.max_score:.0f}</span></h1>
             <p style="font-size: 1.15rem; margin-top: 8px; font-weight: 600; color: #1e293b;">Historical Overall Performance Score</p>
-            <span class="mode-badge">{session.mode}</span>
-            <span class="diff-badge">{session.difficulty}</span>
+            <span class="mode-badge">{_esc(session.mode)}</span>
+            <span class="diff-badge">{_esc(session.difficulty)}</span>
             {inter_badge_str}
             <div style="margin-top: 8px; color: #475569; font-size: 0.9rem;">
-                Turns: <strong>{session.turn_count}</strong> • Duration: <strong>{session.formatted_duration}</strong> • Mode: <strong>{getattr(session, "interaction_mode", "text").capitalize()}</strong>
+                Turns: <strong>{_esc(session.turn_count)}</strong> • Duration: <strong>{_esc(session.formatted_duration)}</strong> • Mode: <strong>{inter_mode_display}</strong>
             </div>
         </div>
         """,
@@ -1410,12 +1424,12 @@ def render_historical_session_detail(session_id: str) -> None:
                     f"""
                     <div class="dimension-card">
                         <div style="display: flex; justify-content: space-between; align-items: center;">
-                            <h4 style="margin: 0; color: #1e40af;">{dim.name}</h4>
+                            <h4 style="margin: 0; color: #1e40af;">{_esc(dim.name)}</h4>
                             <span style="font-size: 1.2rem; font-weight: 700; color: #1e40af;">
                                 {f"{dim.score:.1f} / 100" if dim.score is not None else "Not Evaluated"}
                             </span>
                         </div>
-                        <p style="margin: 6px 0; font-size: 0.92rem; color: #334155;"><strong>Rationale:</strong> {dim.rationale}</p>
+                        <p style="margin: 6px 0; font-size: 0.92rem; color: #334155;"><strong>Rationale:</strong> {_esc(dim.rationale)}</p>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -1430,10 +1444,10 @@ def render_historical_session_detail(session_id: str) -> None:
                     f"""
                     <div class="dimension-card">
                         <div style="display: flex; justify-content: space-between; align-items: center;">
-                            <h4 style="margin: 0; color: #1e40af;">{dim.name}</h4>
+                            <h4 style="margin: 0; color: #1e40af;">{_esc(dim.name)}</h4>
                             <span style="font-size: 1.2rem; font-weight: 700; color: #1e40af;">{dim.score:.1f} / 100</span>
                         </div>
-                        <p style="margin: 6px 0; font-size: 0.92rem; color: #334155;"><strong>Rationale:</strong> {dim.rationale}</p>
+                        <p style="margin: 6px 0; font-size: 0.92rem; color: #334155;"><strong>Rationale:</strong> {_esc(dim.rationale)}</p>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -1451,7 +1465,7 @@ def render_historical_session_detail(session_id: str) -> None:
                     f"""
                     <div class="feedback-card" style="border-left: 4px solid #3b82f6;">
                         <h4 style="margin: 0 0 6px 0; color: #1e40af;">💡 Executive Feedback Summary</h4>
-                        <p style="margin: 0; font-size: 0.98rem; line-height: 1.5;">{session.feedback.overall_summary}</p>
+                        <p style="margin: 0; font-size: 0.98rem; line-height: 1.5;">{_esc(session.feedback.overall_summary)}</p>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -1470,10 +1484,10 @@ def render_historical_session_detail(session_id: str) -> None:
                         st.markdown(
                             f"""
                             <div class="feedback-card" style="height: 100%;">
-                                <span class="{badge_cls}">{act.priority}</span>
-                                <h4 style="margin: 8px 0 6px 0; font-size: 1.05rem;">{act.title}</h4>
+                                <span class="{badge_cls}">{_esc(act.priority)}</span>
+                                <h4 style="margin: 8px 0 6px 0; font-size: 1.05rem;">{_esc(act.title)}</h4>
                                 <div class="action-callout">
-                                    <strong>Guideline:</strong> {act.action}
+                                    <strong>Guideline:</strong> {_esc(act.action)}
                                 </div>
                             </div>
                             """,
@@ -1488,10 +1502,10 @@ def render_historical_session_detail(session_id: str) -> None:
                     st.markdown(
                         f"""
                         <div class="strength-item" style="margin-bottom: 12px; padding: 12px 14px;">
-                            <h4 style="margin: 0 0 4px 0; color: #065f46;">✓ {s.title}</h4>
-                            <p style="margin: 0 0 4px 0; font-size: 0.9rem;"><strong>WHAT:</strong> {s.what}</p>
-                            <p style="margin: 0 0 4px 0; font-size: 0.85rem; color: #047857;"><strong>EVIDENCE:</strong> <em>{s_evi}</em></p>
-                            <p style="margin: 0; font-size: 0.85rem; color: #475569;"><strong>IMPACT:</strong> {s.impact}</p>
+                            <h4 style="margin: 0 0 4px 0; color: #065f46;">✓ {_esc(s.title)}</h4>
+                            <p style="margin: 0 0 4px 0; font-size: 0.9rem;"><strong>WHAT:</strong> {_esc(s.what)}</p>
+                            <p style="margin: 0 0 4px 0; font-size: 0.85rem; color: #047857;"><strong>EVIDENCE:</strong> <em>{_esc(s_evi)}</em></p>
+                            <p style="margin: 0; font-size: 0.85rem; color: #475569;"><strong>IMPACT:</strong> {_esc(s.impact)}</p>
                         </div>
                         """,
                         unsafe_allow_html=True,
@@ -1510,14 +1524,14 @@ def render_historical_session_detail(session_id: str) -> None:
                         f"""
                         <div class="improve-item" style="margin-bottom: 12px; padding: 12px 14px;">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                                <h4 style="margin: 0; color: #92400e;">⚡ {imp.title}</h4>
-                                <span class="{badge_cls}">{imp.priority}</span>
+                                <h4 style="margin: 0; color: #92400e;">⚡ {_esc(imp.title)}</h4>
+                                <span class="{badge_cls}">{_esc(imp.priority)}</span>
                             </div>
-                            <p style="margin: 0 0 4px 0; font-size: 0.9rem;"><strong>WHAT:</strong> {imp.what}</p>
-                            <p style="margin: 0 0 4px 0; font-size: 0.85rem; color: #92400e;"><strong>WHY:</strong> {imp.why}</p>
-                            <p style="margin: 0 0 6px 0; font-size: 0.85rem; color: #475569;"><strong>EVIDENCE:</strong> <em>{imp_evi}</em></p>
+                            <p style="margin: 0 0 4px 0; font-size: 0.9rem;"><strong>WHAT:</strong> {_esc(imp.what)}</p>
+                            <p style="margin: 0 0 4px 0; font-size: 0.85rem; color: #92400e;"><strong>WHY:</strong> {_esc(imp.why)}</p>
+                            <p style="margin: 0 0 6px 0; font-size: 0.85rem; color: #475569;"><strong>EVIDENCE:</strong> <em>{_esc(imp_evi)}</em></p>
                             <div class="action-callout" style="margin-top: 4px; padding: 8px 10px;">
-                                <strong style="color: #1e40af;">ACTION:</strong> {imp.action}
+                                <strong style="color: #1e40af;">ACTION:</strong> {_esc(imp.action)}
                             </div>
                         </div>
                         """,
@@ -1528,11 +1542,11 @@ def render_historical_session_detail(session_id: str) -> None:
             with col_str:
                 st.markdown("#### 🌟 Strengths")
                 for s in session.evaluation.strengths:
-                    st.markdown(f'<div class="strength-item">✓ {s}</div>', unsafe_allow_html=True)
+                    st.markdown(f'<div class="strength-item">✓ {_esc(s)}</div>', unsafe_allow_html=True)
             with col_imp:
                 st.markdown("#### 📈 Improvement Areas")
                 for imp in session.evaluation.improvement_areas:
-                    st.markdown(f'<div class="improve-item">⚡ {imp}</div>', unsafe_allow_html=True)
+                    st.markdown(f'<div class="improve-item">⚡ {_esc(imp)}</div>', unsafe_allow_html=True)
         else:
             st.info("No explainable feedback stored for this session.")
 
@@ -1661,10 +1675,10 @@ def render_analytics_page() -> None:
                     f"""
                     <div class="metric-card" style="padding: 12px 16px; margin-bottom: 8px;">
                         <div style="display: flex; justify-content: space-between; align-items: center;">
-                            <strong>{MODE_ICONS.get(ms['mode'], '🎙️')} {ms['mode']}</strong>
+                            <strong>{_esc(MODE_ICONS.get(ms['mode'], '🎙️'))} {_esc(ms['mode'])}</strong>
                             <span style="font-weight: 700; color: #1e40af;">Avg: {ms['average_score']:.1f}</span>
                         </div>
-                        <small style="color: #64748b;">Sessions: {ms['session_count']} • Range: {ms['lowest_score']:.1f} – {ms['highest_score']:.1f}</small>
+                        <small style="color: #64748b;">Sessions: {_esc(ms['session_count'])} • Range: {ms['lowest_score']:.1f} – {ms['highest_score']:.1f}</small>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -1681,10 +1695,10 @@ def render_analytics_page() -> None:
                     f"""
                     <div class="metric-card" style="padding: 12px 16px; margin-bottom: 8px;">
                         <div style="display: flex; justify-content: space-between; align-items: center;">
-                            <strong>{ds['difficulty']}</strong>
+                            <strong>{_esc(ds['difficulty'])}</strong>
                             <span style="font-weight: 700; color: #1e40af;">Avg: {ds['average_score']:.1f}</span>
                         </div>
-                        <small style="color: #64748b;">Sessions: {ds['session_count']} • Range: {ds['lowest_score']:.1f} – {ds['highest_score']:.1f}</small>
+                        <small style="color: #64748b;">Sessions: {_esc(ds['session_count'])} • Range: {ds['lowest_score']:.1f} – {ds['highest_score']:.1f}</small>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -1705,11 +1719,11 @@ def render_analytics_page() -> None:
                 st.markdown(
                     f"""
                     <div class="dimension-card" style="padding: 12px 16px; margin-bottom: 8px;">
-                        <h4 style="margin: 0; color: #1e40af; font-size: 1rem;">{ds['dimension']}</h4>
+                        <h4 style="margin: 0; color: #1e40af; font-size: 1rem;">{_esc(ds['dimension'])}</h4>
                         <div style="font-size: 1.6rem; font-weight: 700; color: #1e40af; margin: 4px 0;">
                             {ds['average_score']:.1f} <span style="font-size: 0.85rem; color: #64748b;">/ 100</span>
                         </div>
-                        <small style="color: #64748b;">Evaluated in {ds['evaluations_count']} session{'s' if ds['evaluations_count'] != 1 else ''}</small>
+                        <small style="color: #64748b;">Evaluated in {_esc(ds['evaluations_count'])} session{'s' if ds['evaluations_count'] != 1 else ''}</small>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -1730,8 +1744,8 @@ def render_analytics_page() -> None:
                 st.markdown(
                     f"""
                     <div class="improve-item" style="padding: 10px 14px; margin-bottom: 8px;">
-                        <strong>⚡ {imp['theme']}</strong><br>
-                        <small style="color: #475569;">{imp['description']} ({imp['percentage']}% of sessions)</small>
+                        <strong>⚡ {_esc(imp['theme'])}</strong><br>
+                        <small style="color: #475569;">{_esc(imp['description'])} ({_esc(imp['percentage'])}% of sessions)</small>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -1748,8 +1762,8 @@ def render_analytics_page() -> None:
                 st.markdown(
                     f"""
                     <div class="strength-item" style="padding: 10px 14px; margin-bottom: 8px;">
-                        <strong>✓ {st_item['strength']}</strong><br>
-                        <small style="color: #475569;">{st_item['description']} ({st_item['percentage']}% of sessions)</small>
+                        <strong>✓ {_esc(st_item['strength'])}</strong><br>
+                        <small style="color: #475569;">{_esc(st_item['description'])} ({_esc(st_item['percentage'])}% of sessions)</small>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -1796,13 +1810,13 @@ def render_analytics_page() -> None:
                 st.markdown(
                     f"""
                     <div class="metric-card" style="text-align: center; border-left: 5px solid {delta_color};">
-                        <h4 style="margin: 0; color: #1e293b;">{comp['overall_score_description']}</h4>
+                        <h4 style="margin: 0; color: #1e293b;">{_esc(comp['overall_score_description'])}</h4>
                         <div style="font-size: 2.4rem; font-weight: 700; color: {delta_color}; margin: 8px 0;">
                             {score_delta:+.1f} Points
                         </div>
                         <small style="color: #64748b;">
-                            Session A ({comp['session_a']['date']}): <strong>{comp['session_a']['overall_score']:.1f}</strong> ➔ 
-                            Session B ({comp['session_b']['date']}): <strong>{comp['session_b']['overall_score']:.1f}</strong>
+                            Session A ({_esc(comp['session_a']['date'])}): <strong>{comp['session_a']['overall_score']:.1f}</strong> ➔
+                            Session B ({_esc(comp['session_b']['date'])}): <strong>{comp['session_b']['overall_score']:.1f}</strong>
                         </small>
                     </div>
                     """,
@@ -1857,11 +1871,11 @@ def render_analytics_page() -> None:
                         f"""
                         <div class="dimension-card" style="padding: 10px 14px; margin-bottom: 6px;">
                             <div style="display: flex; justify-content: space-between; align-items: center;">
-                                <strong>{dc['dimension']}</strong>
+                                <strong>{_esc(dc['dimension'])}</strong>
                                 <div>
-                                    <span style="color: #64748b;">Session A: {sc_a}</span> &nbsp;|&nbsp;
-                                    <span style="color: #1e40af;">Session B: {sc_b}</span> &nbsp;|&nbsp;
-                                    <span style="font-weight: 700; color: {diff_color};">Diff: {dc['difference_display']}</span>
+                                    <span style="color: #64748b;">Session A: {_esc(sc_a)}</span> &nbsp;|&nbsp;
+                                    <span style="color: #1e40af;">Session B: {_esc(sc_b)}</span> &nbsp;|&nbsp;
+                                    <span style="font-weight: 700; color: {diff_color};">Diff: {_esc(dc['difference_display'])}</span>
                                 </div>
                             </div>
                         </div>
