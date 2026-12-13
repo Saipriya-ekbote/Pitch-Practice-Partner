@@ -34,7 +34,7 @@ from src.history import (
     compare_sessions,
     DEFAULT_DB_PATH,
 )
-from src.ai.provider import get_ai_provider
+from src.ai import AIConfigurationError, DemoProvider, get_ai_provider
 from src.voice.engine import get_voice_service
 from src.voice.voice_models import AudioData, SpeechMetrics
 from src.utils import (
@@ -245,8 +245,15 @@ def init_session_state() -> None:
         st.session_state.current_feedback = None
     if "scenario_manager" not in st.session_state:
         st.session_state.scenario_manager = ScenarioManager()
+    if "ai_config_error" not in st.session_state:
+        st.session_state.ai_config_error = None
     if "ai_provider" not in st.session_state:
-        st.session_state.ai_provider = get_ai_provider()
+        try:
+            st.session_state.ai_provider = get_ai_provider()
+            st.session_state.ai_config_error = None
+        except AIConfigurationError as cfg_err:
+            st.session_state.ai_config_error = str(cfg_err)
+            st.session_state.ai_provider = DemoProvider()
     if "conversation_manager" not in st.session_state:
         st.session_state.conversation_manager = ConversationManager(
             ai_provider=st.session_state.ai_provider
@@ -343,6 +350,8 @@ def render_sidebar() -> None:
             st.rerun()
 
         st.markdown("---")
+        if st.session_state.get("ai_config_error"):
+            st.warning(f"AI Configuration Notice: {st.session_state.ai_config_error}")
         st.caption(f"**Version:** {APP_VERSION}")
         st.caption(f"**Phase:** Phase 8 — Voice Interaction & Speech Intelligence")
 
@@ -1929,6 +1938,8 @@ def render_settings_page(ai_provider) -> None:
 
     with col2:
         st.markdown("### 🤖 AI Provider Status")
+        if st.session_state.get("ai_config_error"):
+            st.error(f"Configuration Error: {st.session_state.ai_config_error}")
         status = ai_provider.get_status()
         st.markdown(
             f"""
@@ -1978,9 +1989,12 @@ def render_settings_page(ai_provider) -> None:
     with st.expander("📄 Environment Configuration Template (.env.example)"):
         st.code(
             """# Pitch Practice Partner - Environment Configuration
-AI_PROVIDER=openai  # Supported: demo, openai, gemini, anthropic
+# Supported providers: demo, openai, openai-compatible
+# (Native Gemini and Anthropic APIs are not supported)
+AI_PROVIDER=openai
 AI_API_KEY=your_api_key_here
 AI_MODEL=gpt-4o-mini
+AI_BASE_URL=https://api.openai.com/v1
 """,
             language="bash",
         )

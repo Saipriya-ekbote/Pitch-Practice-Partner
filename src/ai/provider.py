@@ -5,12 +5,19 @@ AI Provider abstraction, Demo Mode implementation, and Real Provider foundation 
 import json
 import logging
 import os
-import re
 import urllib.request
 import urllib.error
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Dict, Any, Optional, List
+from pathlib import Path
+from typing import Dict, Any, Optional, List, Union
+
+from src.ai.config import (
+    AIConfigurationError,
+    SUPPORTED_REAL_PROVIDERS,
+    load_ai_environment,
+    validate_ai_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -182,9 +189,11 @@ class DemoProvider(AIProvider):
 
 class RealAIProvider(AIProvider):
     """
-    Real AI Provider communicating with LLM endpoints (OpenAI, Gemini, Anthropic, or compatible HTTP APIs).
-    
+    Real AI Provider communicating with OpenAI and OpenAI-compatible `/chat/completions` HTTP APIs.
+
     Reads credentials from environment variables securely and provides robust error handling.
+    Native Gemini and Anthropic API formats are not supported directly; use an OpenAI-compatible
+    endpoint (`AI_PROVIDER=openai-compatible` with `AI_BASE_URL` and `AI_MODEL`) when needed.
     """
 
     def __init__(
@@ -194,29 +203,60 @@ class RealAIProvider(AIProvider):
         model_name: Optional[str] = None,
         base_url: Optional[str] = None,
     ) -> None:
-        self.provider_name = provider_name or os.getenv("AI_PROVIDER", "openai").lower()
-        self.api_key = api_key or os.getenv("AI_API_KEY", "")
-        self.model_name = model_name or os.getenv("AI_MODEL", "gpt-4o-mini")
-        self.base_url = base_url or os.getenv("AI_BASE_URL", "https://api.openai.com/v1")
+        env_provider = os.getenv("AI_PROVIDER", "").strip().lower()
+        effective_provider = (
+            provider_name
+            if provider_name is not None
+            else (env_provider if env_provider and env_provider != "demo" else "openai")
+        )
+        config = validate_ai_config(
+            provider_name=effective_provider,
+            api_key=api_key,
+            model_name=model_name,
+            base_url=base_url,
+            require_api_key=False,
+        )
+        if config.provider_name not in SUPPORTED_REAL_PROVIDERS:
+            raise AIConfigurationError(
+                f"RealAIProvider requires one of {SUPPORTED_REAL_PROVIDERS}; "
+                "use DemoProvider() for offline Demo Mode."
+            )
+
+        self.provider_name = config.provider_name
+        self.api_key = config.api_key
+        self.model_name = config.model_name
+        self.base_url = config.base_url
         self._demo_fallback = DemoProvider()
 
+    def __repr__(self) -> str:
+        key_state = "***" if self.api_key else "<unset>"
+        return (
+            f"RealAIProvider(provider_name={self.provider_name!r}, "
+            f"model_name={self.model_name!r}, base_url={self.base_url!r}, api_key={key_state!r})"
+        )
+
+    def _redact_secret(self, text: str) -> str:
+        """Strip any accidental occurrence of the configured API key from diagnostic text."""
+        if not text or not self.api_key:
+            return text
+        return text.replace(self.api_key, "[REDACTED]")
+
     def get_status(self) -> ProviderStatus:
-        """Return operational status of the real provider."""
+        """Return operational status of the real provider without exposing credentials."""
         if not self.api_key or not self.api_key.strip():
             return ProviderStatus(
-                name=f"{self.provider_name.capitalize()} (Unconfigured)",
+                name=f"{self.provider_name} (Unconfigured)",
                 is_connected=False,
                 is_demo=True,
                 status_message="No API key found in environment (AI_API_KEY). Running with Demo Provider fallback.",
                 model_name=self.model_name,
             )
 
-        masked_key = self.api_key[:4] + "..." + self.api_key[-3:] if len(self.api_key) > 8 else "***"
         return ProviderStatus(
-            name=f"{self.provider_name.capitalize()}",
+            name=self.provider_name,
             is_connected=True,
             is_demo=False,
-            status_message=f"Connected to {self.provider_name} API (Key: {masked_key})",
+            status_message=f"Connected to {self.provider_name} API (API key configured, redacted)",
             model_name=self.model_name,
         )
 
@@ -228,7 +268,8 @@ class RealAIProvider(AIProvider):
         scenario_context: Dict[str, Any],
     ) -> str:
         """
-        Execute API request to LLM provider. Falls back gracefully to DemoProvider upon failure.
+        Execute API request to an OpenAI-compatible `/chat/completions` endpoint.
+        Falls back gracefully to DemoProvider upon failure without exposing secrets.
         """
         if not self.api_key or not self.api_key.strip():
             logger.info("No API key configured for RealAIProvider; using DemoProvider fallback.")
@@ -274,25 +315,38 @@ class RealAIProvider(AIProvider):
                 return content
 
         except urllib.error.HTTPError as e:
-            logger.error("HTTP error calling AI provider: %s", e)
+            logger.error("HTTP error calling AI provider %s: status %s", self.provider_name, e.code)
             return f"[AI Provider Connection Error ({e.code})]\n\n" + self._demo_fallback.generate_roleplay_response(
                 system_prompt, conversation_history, user_message, scenario_context
             )
         except Exception as e:
-            logger.error("Unexpected error communicating with AI provider: %s", e)
+            safe_err = self._redact_secret(str(e))
+            logger.error(
+                "Unexpected error communicating with AI provider %s (%s): %s",
+                self.provider_name,
+                type(e).__name__,
+                safe_err,
+            )
             return f"[AI Provider Error: {type(e).__name__}]\n\n" + self._demo_fallback.generate_roleplay_response(
                 system_prompt, conversation_history, user_message, scenario_context
             )
 
 
-def get_ai_provider() -> AIProvider:
+def get_ai_provider(env_path: Optional[Union[str, Path]] = None) -> AIProvider:
     """
     Factory function returning the active AI provider based on environment variables.
-    Defaults safely to DemoProvider if no valid API key is present.
+    Loads `<project_root>/.env` (without overriding existing OS/deployment variables)
+    and validates configuration before returning DemoProvider or RealAIProvider.
     """
-    provider_type = os.getenv("AI_PROVIDER", "demo").strip().lower()
-    api_key = os.getenv("AI_API_KEY", "").strip()
+    load_ai_environment(env_path=env_path)
+    config = validate_ai_config(require_api_key=True)
 
-    if provider_type != "demo" and api_key:
-        return RealAIProvider(api_key=api_key, provider_name=provider_type)
-    return DemoProvider()
+    if config.provider_name == "demo":
+        return DemoProvider()
+
+    return RealAIProvider(
+        api_key=config.api_key,
+        provider_name=config.provider_name,
+        model_name=config.model_name,
+        base_url=config.base_url,
+    )
