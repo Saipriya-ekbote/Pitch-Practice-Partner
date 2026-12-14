@@ -8,6 +8,7 @@ from src.ai.config import (
     SUPPORTED_AI_PROVIDERS,
     SUPPORTED_REAL_PROVIDERS,
     load_ai_environment,
+    read_streamlit_secrets,
     validate_ai_config,
 )
 from src.ai.provider import (
@@ -29,5 +30,6 @@ __all__ = [
     "SUPPORTED_REAL_PROVIDERS",
     "get_ai_provider",
     "load_ai_environment",
+    "read_streamlit_secrets",
     "validate_ai_config",
 ]

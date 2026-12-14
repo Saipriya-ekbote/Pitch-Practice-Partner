@@ -1981,7 +1981,7 @@ def render_settings_page(ai_provider) -> None:
         """
         In accordance with security best practices:
         - **Pitch Practice Partner operates in Demo Mode by default without requiring an API key.**
-        - To connect a live LLM endpoint, configure your environment variables in `.env`.
+        - To connect a live LLM endpoint, configure environment variables, Streamlit Secrets (`.streamlit/secrets.toml`), or `.env`.
         - Secrets and keys are never hard-coded or logged in plaintext.
         """
     )

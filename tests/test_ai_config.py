@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import streamlit as st
 
 import app
 import src.ai as ai_pkg
@@ -28,16 +29,25 @@ from src.ai import (
     SUPPORTED_REAL_PROVIDERS,
     get_ai_provider,
     load_ai_environment,
+    read_streamlit_secrets,
     validate_ai_config,
 )
-from src.ai.config import DEFAULT_ENV_PATH, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL, PROJECT_ROOT
+from src.ai.config import (
+    DEFAULT_ENV_PATH,
+    DEFAULT_OPENAI_BASE_URL,
+    DEFAULT_OPENAI_MODEL,
+    PROJECT_ROOT,
+    _DOTENV_INJECTED_VALUES,
+)
 
 
 @pytest.fixture
 def clean_ai_env(monkeypatch):
-    """Ensure AI_* environment variables start clean for each test."""
+    """Ensure AI_* environment variables and mocked st.secrets start clean for each test."""
     for var in ("AI_PROVIDER", "AI_API_KEY", "AI_MODEL", "AI_BASE_URL"):
         monkeypatch.delenv(var, raising=False)
+    _DOTENV_INJECTED_VALUES.clear()
+    monkeypatch.setattr(st, "secrets", {})
 
 
 # ==============================================================================
@@ -57,6 +67,7 @@ def test_src_ai_package_exports():
         "SUPPORTED_REAL_PROVIDERS",
         "get_ai_provider",
         "load_ai_environment",
+        "read_streamlit_secrets",
         "validate_ai_config",
     }
     assert expected_exports.issubset(set(ai_pkg.__all__))
@@ -358,3 +369,182 @@ def test_app_init_session_state_handles_invalid_ai_config_gracefully(monkeypatch
     assert dummy_ss.ai_config_error is not None
     assert "gemini" in dummy_ss.ai_config_error.lower()
     assert secret not in dummy_ss.ai_config_error
+
+
+# ==============================================================================
+# 7. Phase 9C — Streamlit Secrets Integration & 4-Tier Precedence
+# ==============================================================================
+
+def test_streamlit_secrets_loads_openai_and_nested_ai_section(tmp_path, monkeypatch, clean_ai_env):
+    """Verify AI config loads from mocked st.secrets (top-level and [ai] table)."""
+    secret_top = "sk-streamlit-secret-top-111"
+    monkeypatch.setattr(
+        st,
+        "secrets",
+        {
+            "AI_PROVIDER": "openai",
+            "AI_API_KEY": secret_top,
+            "AI_MODEL": "gpt-4o-mini",
+        },
+    )
+
+    provider = get_ai_provider(env_path=tmp_path / "missing.env")
+    assert isinstance(provider, RealAIProvider)
+    assert provider.provider_name == "openai"
+    assert provider.api_key == secret_top
+    assert provider.model_name == "gpt-4o-mini"
+    assert provider.base_url == DEFAULT_OPENAI_BASE_URL
+
+    # Nested [ai] section with openai-compatible
+    secret_nested = "sk-streamlit-secret-nested-222"
+    monkeypatch.setattr(
+        st,
+        "secrets",
+        {
+            "ai": {
+                "AI_PROVIDER": "openai-compatible",
+                "AI_API_KEY": secret_nested,
+                "AI_MODEL": "llama-3.3-70b",
+                "AI_BASE_URL": "https://gateway.example.com/v1/",
+            }
+        },
+    )
+
+    compat_provider = get_ai_provider(env_path=tmp_path / "missing.env")
+    assert isinstance(compat_provider, RealAIProvider)
+    assert compat_provider.provider_name == "openai-compatible"
+    assert compat_provider.api_key == secret_nested
+    assert compat_provider.model_name == "llama-3.3-70b"
+    assert compat_provider.base_url == "https://gateway.example.com/v1"
+
+
+def test_os_env_takes_precedence_over_streamlit_secrets_and_dotenv(tmp_path, monkeypatch, clean_ai_env):
+    """Verify strict precedence Tier 1 (OS env) > Tier 2 (st.secrets) > Tier 3 (.env)."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "AI_PROVIDER=demo\nAI_API_KEY=sk-dotenv-lowest\nAI_MODEL=dotenv-model\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        st,
+        "secrets",
+        {
+            "AI_PROVIDER": "openai",
+            "AI_API_KEY": "sk-secrets-middle",
+            "AI_MODEL": "secrets-model",
+        },
+    )
+    monkeypatch.setenv("AI_PROVIDER", "openai")
+    monkeypatch.setenv("AI_API_KEY", "sk-os-env-highest")
+    monkeypatch.setenv("AI_MODEL", "os-env-model")
+
+    provider = get_ai_provider(env_path=env_file)
+    assert isinstance(provider, RealAIProvider)
+    assert provider.api_key == "sk-os-env-highest"
+    assert provider.model_name == "os-env-model"
+
+
+def test_streamlit_secrets_take_precedence_over_dotenv(tmp_path, monkeypatch, clean_ai_env):
+    """
+    Verify Tier 2 (st.secrets) overrides Tier 3 (.env), including when
+    load_ai_environment() was already called prior to get_ai_provider().
+    """
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "AI_PROVIDER=openai\nAI_API_KEY=sk-dotenv-should-lose\nAI_MODEL=dotenv-model\n",
+        encoding="utf-8",
+    )
+    assert load_ai_environment(env_path=env_file) is True
+
+    monkeypatch.setattr(
+        st,
+        "secrets",
+        {
+            "AI_PROVIDER": "openai",
+            "AI_API_KEY": "sk-secrets-should-win",
+            "AI_MODEL": "secrets-model",
+        },
+    )
+
+    provider = get_ai_provider(env_path=env_file)
+    assert isinstance(provider, RealAIProvider)
+    assert provider.api_key == "sk-secrets-should-win"
+    assert provider.model_name == "secrets-model"
+
+
+def test_missing_or_inaccessible_streamlit_secrets_handled_gracefully(tmp_path, monkeypatch, clean_ai_env):
+    """Verify missing, None, or error-raising st.secrets falls back safely without crashing."""
+    # Case 1: st.secrets is None
+    monkeypatch.setattr(st, "secrets", None)
+    assert read_streamlit_secrets() == {}
+    provider_none = get_ai_provider(env_path=tmp_path / "missing.env")
+    assert isinstance(provider_none, DemoProvider)
+
+    # Case 2: Accessing st.secrets raises FileNotFoundError / RuntimeError (no secrets.toml)
+    class _InaccessibleSecrets:
+        def __contains__(self, key):
+            raise FileNotFoundError("No secrets file found")
+
+        def get(self, key, default=None):
+            raise RuntimeError("Secrets not initialized")
+
+    monkeypatch.setattr(st, "secrets", _InaccessibleSecrets())
+    assert read_streamlit_secrets() == {}
+    provider_err = get_ai_provider(env_path=tmp_path / "missing.env")
+    assert isinstance(provider_err, DemoProvider)
+    assert provider_err.get_status().is_demo is True
+
+
+def test_streamlit_secrets_missing_api_key_raises_secret_free_error(tmp_path, monkeypatch, clean_ai_env):
+    """Verify st.secrets with AI_PROVIDER=openai and no AI_API_KEY fails clearly."""
+    monkeypatch.setattr(st, "secrets", {"AI_PROVIDER": "openai", "AI_MODEL": "gpt-4o-mini"})
+    with pytest.raises(AIConfigurationError) as exc:
+        get_ai_provider(env_path=tmp_path / "missing.env")
+
+    msg = str(exc.value)
+    assert "AI_API_KEY" in msg
+    assert "Streamlit Secrets" in msg
+    assert "AI_PROVIDER=demo" in msg
+
+
+def test_streamlit_secrets_api_key_never_leaked_on_errors_or_status(tmp_path, monkeypatch, clean_ai_env, caplog):
+    """Verify secrets loaded from st.secrets are never exposed in status, repr, logs, or errors."""
+    secret = "sk-streamlit-secret-never-expose-777"
+    monkeypatch.setattr(
+        st,
+        "secrets",
+        {
+            "AI_PROVIDER": "openai",
+            "AI_API_KEY": secret,
+            "AI_MODEL": "gpt-4o-mini",
+        },
+    )
+
+    provider = get_ai_provider(env_path=tmp_path / "missing.env")
+    assert isinstance(provider, RealAIProvider)
+    assert secret not in repr(provider)
+    assert secret not in provider.get_status().status_message
+    assert secret[:4] not in provider.get_status().status_message
+
+    with caplog.at_level(logging.ERROR):
+        with patch("urllib.request.urlopen", side_effect=RuntimeError(f"Failure with {secret}")):
+            reply = provider.generate_roleplay_response(
+                system_prompt="sys",
+                conversation_history=[],
+                user_message="We rely on horizontal scaling and automated failover.",
+                scenario_context={"persona_name": "CTO"},
+            )
+
+    assert secret not in reply
+    assert secret not in caplog.text
+    assert "[DEMO MODE]" in reply
+
+    # Unsupported provider inside st.secrets also must not leak AI_API_KEY
+    monkeypatch.setattr(
+        st,
+        "secrets",
+        {"AI_PROVIDER": "anthropic", "AI_API_KEY": secret},
+    )
+    with pytest.raises(AIConfigurationError) as exc:
+        get_ai_provider(env_path=tmp_path / "missing.env")
+    assert secret not in str(exc.value)

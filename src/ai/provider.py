@@ -8,6 +8,7 @@ import os
 import urllib.request
 import urllib.error
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Union
@@ -15,7 +16,10 @@ from typing import Dict, Any, Optional, List, Union
 from src.ai.config import (
     AIConfigurationError,
     SUPPORTED_REAL_PROVIDERS,
+    _read_dotenv_ai_values,
     load_ai_environment,
+    read_streamlit_secrets,
+    resolve_ai_setting,
     validate_ai_config,
 )
 
@@ -191,7 +195,8 @@ class RealAIProvider(AIProvider):
     """
     Real AI Provider communicating with OpenAI and OpenAI-compatible `/chat/completions` HTTP APIs.
 
-    Reads credentials from environment variables securely and provides robust error handling.
+    Reads credentials from OS environment variables, Streamlit `st.secrets`, and `.env` securely
+    and provides robust error handling.
     Native Gemini and Anthropic API formats are not supported directly; use an OpenAI-compatible
     endpoint (`AI_PROVIDER=openai-compatible` with `AI_BASE_URL` and `AI_MODEL`) when needed.
     """
@@ -203,12 +208,18 @@ class RealAIProvider(AIProvider):
         model_name: Optional[str] = None,
         base_url: Optional[str] = None,
     ) -> None:
-        env_provider = os.getenv("AI_PROVIDER", "").strip().lower()
-        effective_provider = (
-            provider_name
-            if provider_name is not None
-            else (env_provider if env_provider and env_provider != "demo" else "openai")
-        )
+        if provider_name is not None:
+            effective_provider = provider_name
+        else:
+            raw_provider = resolve_ai_setting(
+                "AI_PROVIDER",
+                None,
+                secrets_map=read_streamlit_secrets(),
+                dotenv_map=_read_dotenv_ai_values(),
+            )
+            cleaned_provider = raw_provider.strip().lower() if isinstance(raw_provider, str) else ""
+            effective_provider = cleaned_provider if cleaned_provider and cleaned_provider != "demo" else "openai"
+
         config = validate_ai_config(
             provider_name=effective_provider,
             api_key=api_key,
@@ -332,14 +343,20 @@ class RealAIProvider(AIProvider):
             )
 
 
-def get_ai_provider(env_path: Optional[Union[str, Path]] = None) -> AIProvider:
+def get_ai_provider(
+    env_path: Optional[Union[str, Path]] = None,
+    secrets_mapping: Optional[Mapping[str, Any]] = None,
+) -> AIProvider:
     """
-    Factory function returning the active AI provider based on environment variables.
-    Loads `<project_root>/.env` (without overriding existing OS/deployment variables)
-    and validates configuration before returning DemoProvider or RealAIProvider.
+    Factory function returning the active AI provider using strict precedence:
+    OS environment variables -> Streamlit Secrets -> `<project_root>/.env` -> defaults.
     """
+    config = validate_ai_config(
+        require_api_key=True,
+        env_path=env_path,
+        secrets_mapping=secrets_mapping,
+    )
     load_ai_environment(env_path=env_path)
-    config = validate_ai_config(require_api_key=True)
 
     if config.provider_name == "demo":
         return DemoProvider()

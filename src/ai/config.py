@@ -1,14 +1,21 @@
 """
-Centralized environment loading and validation for AI provider configuration.
+Centralized environment, Streamlit Secrets, and validation logic for AI provider configuration.
+
+Configuration precedence (highest to lowest):
+1. OS environment variables (`os.environ`)
+2. Streamlit Secrets (`st.secrets`, top-level `AI_*` keys or `[ai]` section)
+3. Project-root `.env` file (`<project_root>/.env`)
+4. Application defaults (`AI_PROVIDER=demo`, OpenAI default model/base URL)
 """
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple, Union
+from typing import Any, Dict, Optional, Tuple, Union
 from urllib.parse import urlparse
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_ENV_PATH = PROJECT_ROOT / ".env"
@@ -16,9 +23,15 @@ DEFAULT_ENV_PATH = PROJECT_ROOT / ".env"
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 
+AI_CONFIG_KEYS: Tuple[str, ...] = ("AI_PROVIDER", "AI_API_KEY", "AI_MODEL", "AI_BASE_URL")
 SUPPORTED_REAL_PROVIDERS: Tuple[str, ...] = ("openai", "openai-compatible")
 SUPPORTED_AI_PROVIDERS: Tuple[str, ...] = ("demo", "openai", "openai-compatible")
 UNSUPPORTED_NATIVE_PROVIDERS: Tuple[str, ...] = ("gemini", "anthropic")
+
+# Tracks AI_* variables injected into os.environ by load_ai_environment() so that
+# Streamlit Secrets continue taking precedence over .env values even if load_ai_environment()
+# was called first, while true OS/deployment variables always take highest precedence.
+_DOTENV_INJECTED_VALUES: Dict[str, str] = {}
 
 
 class AIConfigurationError(ValueError):
@@ -46,10 +59,146 @@ def load_ai_environment(env_path: Optional[Union[str, Path]] = None) -> bool:
     Returns:
         True if a .env file was found and loaded, False otherwise.
     """
+    for key in list(_DOTENV_INJECTED_VALUES.keys()):
+        if key not in os.environ:
+            _DOTENV_INJECTED_VALUES.pop(key, None)
+
     target_path = Path(env_path) if env_path is not None else DEFAULT_ENV_PATH
     if not target_path.is_file():
         return False
-    return bool(load_dotenv(dotenv_path=target_path, override=False))
+
+    pre_existing_keys = set(os.environ.keys())
+    loaded = bool(load_dotenv(dotenv_path=target_path, override=False))
+    if loaded:
+        for key in AI_CONFIG_KEYS:
+            if key not in pre_existing_keys and key in os.environ:
+                _DOTENV_INJECTED_VALUES[key] = os.environ[key]
+    return loaded
+
+
+def _read_dotenv_ai_values(env_path: Optional[Union[str, Path]] = None) -> Dict[str, str]:
+    """Read AI_* key/value pairs from the project-root (or explicit) .env file without mutating os.environ."""
+    target_path = Path(env_path) if env_path is not None else DEFAULT_ENV_PATH
+    if not target_path.is_file():
+        return {}
+    try:
+        raw_values = dotenv_values(dotenv_path=target_path)
+    except Exception:
+        return {}
+
+    result: Dict[str, str] = {}
+    for key in AI_CONFIG_KEYS:
+        if key in raw_values and raw_values[key] is not None:
+            result[key] = str(raw_values[key])
+    return result
+
+
+def _safe_mapping_get(mapping: Any, key: str) -> Any:
+    """Safely read a key from a dict-like or Streamlit Secrets object."""
+    try:
+        if key in mapping:
+            return mapping[key]
+    except Exception:
+        pass
+    try:
+        return mapping.get(key)
+    except Exception:
+        return None
+
+
+def read_streamlit_secrets(secrets_mapping: Optional[Mapping[str, Any]] = None) -> Dict[str, str]:
+    """
+    Safely read AI configuration keys from Streamlit `st.secrets`.
+
+    Supports both top-level `AI_*` keys and an optional `[ai]` section in `secrets.toml`.
+    Returns an empty dictionary when Streamlit secrets are missing or inaccessible.
+    """
+    secrets_obj: Any = secrets_mapping
+    if secrets_obj is None:
+        try:
+            import streamlit as st
+
+            secrets_obj = getattr(st, "secrets", None)
+        except Exception:
+            return {}
+
+    if secrets_obj is None:
+        return {}
+
+    resolved: Dict[str, str] = {}
+
+    # 1. Top-level AI_* keys
+    for key in AI_CONFIG_KEYS:
+        try:
+            has_key = key in secrets_obj
+        except Exception:
+            return {}
+        if has_key:
+            val = _safe_mapping_get(secrets_obj, key)
+            if val is not None and not isinstance(val, Mapping):
+                resolved[key] = str(val)
+
+    # 2. Optional [ai] section fallback for keys not set at top level
+    try:
+        has_ai_section = "ai" in secrets_obj
+    except Exception:
+        has_ai_section = False
+
+    if has_ai_section:
+        ai_section = _safe_mapping_get(secrets_obj, "ai")
+        if isinstance(ai_section, Mapping):
+            for key in AI_CONFIG_KEYS:
+                if key not in resolved:
+                    try:
+                        in_section = key in ai_section
+                    except Exception:
+                        in_section = False
+                    if in_section:
+                        val = _safe_mapping_get(ai_section, key)
+                        if val is not None and not isinstance(val, Mapping):
+                            resolved[key] = str(val)
+
+    return resolved
+
+
+def _get_true_os_env_value(key: str) -> Optional[str]:
+    """
+    Return the OS/deployment environment variable value if present and not merely
+    injected by load_ai_environment() from a .env file.
+    """
+    if key not in os.environ:
+        return None
+    val = os.environ[key]
+    if key in _DOTENV_INJECTED_VALUES and _DOTENV_INJECTED_VALUES[key] == val:
+        return None
+    return val
+
+
+def resolve_ai_setting(
+    key: str,
+    explicit_value: Optional[str] = None,
+    *,
+    secrets_map: Optional[Mapping[str, str]] = None,
+    dotenv_map: Optional[Mapping[str, str]] = None,
+) -> Optional[str]:
+    """
+    Resolve a single AI configuration setting using strict precedence:
+    explicit argument -> OS env -> Streamlit Secrets -> .env -> None.
+    """
+    if explicit_value is not None:
+        return explicit_value
+
+    os_val = _get_true_os_env_value(key)
+    if os_val is not None:
+        return os_val
+
+    if secrets_map is not None and key in secrets_map:
+        return secrets_map[key]
+
+    if dotenv_map is not None and key in dotenv_map:
+        return dotenv_map[key]
+
+    return None
 
 
 def normalize_provider_name(provider_name: Optional[str]) -> str:
@@ -93,13 +242,24 @@ def validate_ai_config(
     base_url: Optional[str] = None,
     *,
     require_api_key: bool = True,
+    env_path: Optional[Union[str, Path]] = None,
+    secrets_mapping: Optional[Mapping[str, Any]] = None,
 ) -> AIConfig:
     """
-    Validate AI provider configuration from explicit arguments or environment variables.
+    Validate AI provider configuration from explicit arguments, OS environment variables,
+    Streamlit Secrets, and project-root .env.
 
     Never includes secret API key material in raised error messages.
     """
-    raw_provider = provider_name if provider_name is not None else os.getenv("AI_PROVIDER")
+    secrets_map = read_streamlit_secrets(secrets_mapping=secrets_mapping)
+    dotenv_map = _read_dotenv_ai_values(env_path=env_path)
+
+    raw_provider = resolve_ai_setting(
+        "AI_PROVIDER",
+        provider_name,
+        secrets_map=secrets_map,
+        dotenv_map=dotenv_map,
+    )
     normalized_provider = normalize_provider_name(raw_provider)
 
     if normalized_provider not in SUPPORTED_AI_PROVIDERS:
@@ -126,18 +286,27 @@ def validate_ai_config(
         )
 
     # Resolve API key without leaking it in any error message
-    raw_key = api_key if api_key is not None else os.getenv("AI_API_KEY", "")
+    raw_key = resolve_ai_setting(
+        "AI_API_KEY",
+        api_key,
+        secrets_map=secrets_map,
+        dotenv_map=dotenv_map,
+    )
     clean_key = raw_key.strip() if isinstance(raw_key, str) else ""
     if require_api_key and not clean_key:
         raise AIConfigurationError(
             f"AI_API_KEY is required when AI_PROVIDER='{normalized_provider}'. "
-            "Set AI_API_KEY in your project root .env file or deployment environment, "
+            "Set AI_API_KEY in your environment variables, Streamlit Secrets, or project root .env file, "
             "or set AI_PROVIDER=demo to run in offline Demo Mode without credentials."
         )
 
     # Resolve model name (distinguish unset from explicitly blank)
-    env_model_present = "AI_MODEL" in os.environ
-    raw_model = model_name if model_name is not None else (os.environ["AI_MODEL"] if env_model_present else None)
+    raw_model = resolve_ai_setting(
+        "AI_MODEL",
+        model_name,
+        secrets_map=secrets_map,
+        dotenv_map=dotenv_map,
+    )
 
     if normalized_provider == "openai":
         if raw_model is None:
@@ -153,13 +322,17 @@ def validate_ai_config(
         if raw_model is None or not raw_model.strip():
             raise AIConfigurationError(
                 "AI_MODEL is required when AI_PROVIDER='openai-compatible'. "
-                "Set AI_MODEL in your .env file or deployment environment to the target model identifier."
+                "Set AI_MODEL in your environment, Streamlit Secrets, or .env file to the target model identifier."
             )
         clean_model = raw_model.strip()
 
     # Resolve base URL (distinguish unset from explicitly blank)
-    env_base_present = "AI_BASE_URL" in os.environ
-    raw_base = base_url if base_url is not None else (os.environ["AI_BASE_URL"] if env_base_present else None)
+    raw_base = resolve_ai_setting(
+        "AI_BASE_URL",
+        base_url,
+        secrets_map=secrets_map,
+        dotenv_map=dotenv_map,
+    )
 
     if normalized_provider == "openai":
         if raw_base is None:
