@@ -4,20 +4,21 @@ AI Provider abstraction, Demo Mode implementation, and Real Provider foundation 
 
 import json
 import logging
-import os
+import socket
 import urllib.request
 import urllib.error
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Any, Optional, List, Union
+from typing import Dict, Any, Optional, List, Tuple, Union
 
 from src.ai.config import (
     AIConfigurationError,
+    DEFAULT_GEMINI_BASE_URL,
+    DEFAULT_GEMINI_MODEL,
     SUPPORTED_REAL_PROVIDERS,
     _read_dotenv_ai_values,
-    load_ai_environment,
     read_streamlit_secrets,
     resolve_ai_setting,
     validate_ai_config,
@@ -227,10 +228,10 @@ class RealAIProvider(AIProvider):
             base_url=base_url,
             require_api_key=False,
         )
-        if config.provider_name not in SUPPORTED_REAL_PROVIDERS:
+        if config.provider_name not in {"openai", "openai-compatible"}:
             raise AIConfigurationError(
-                f"RealAIProvider requires one of {SUPPORTED_REAL_PROVIDERS}; "
-                "use DemoProvider() for offline Demo Mode."
+                "RealAIProvider supports 'openai' and 'openai-compatible' endpoints only; "
+                "use GeminiProvider() for 'gemini' or DemoProvider() for 'demo' mode."
             )
 
         self.provider_name = config.provider_name
@@ -343,6 +344,317 @@ class RealAIProvider(AIProvider):
             )
 
 
+class GeminiProvider(AIProvider):
+    """
+    Native Google Gemini API provider using the REST `generateContent` endpoint.
+
+    Uses `x-goog-api-key` header authentication, camelCase REST payload fields
+    (`systemInstruction`, `contents`, `generationConfig`, `maxOutputTokens`), and
+    normalizes leading assistant greetings for strict `user`/`model` turn alternation.
+    Falls back cleanly to DemoProvider without contaminating conversation text.
+    """
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model_name: Optional[str] = None,
+        base_url: Optional[str] = None,
+    ) -> None:
+        config = validate_ai_config(
+            provider_name="gemini",
+            api_key=api_key,
+            model_name=model_name,
+            base_url=base_url,
+            require_api_key=False,
+        )
+        self.provider_name = config.provider_name
+        self.api_key = config.api_key
+        self.model_name = config.model_name or DEFAULT_GEMINI_MODEL
+        self.base_url = config.base_url or DEFAULT_GEMINI_BASE_URL
+        self._demo_fallback = DemoProvider()
+        self.last_response_was_fallback: bool = False
+        self.last_fallback_reason: Optional[str] = None
+
+    def __repr__(self) -> str:
+        key_state = "***" if self.api_key else "<unset>"
+        return (
+            f"GeminiProvider(provider_name={self.provider_name!r}, "
+            f"model_name={self.model_name!r}, base_url={self.base_url!r}, api_key={key_state!r})"
+        )
+
+    def _redact_secret(self, text: str) -> str:
+        """Strip any accidental occurrence of the configured API key from diagnostic text."""
+        if not text or not self.api_key:
+            return text
+        return text.replace(self.api_key, "[REDACTED]")
+
+    def get_status(self) -> ProviderStatus:
+        """Return operational status of the Gemini provider without exposing credentials."""
+        if not self.api_key or not self.api_key.strip():
+            return ProviderStatus(
+                name="gemini (Unconfigured)",
+                is_connected=False,
+                is_demo=True,
+                status_message="No API key found in environment (AI_API_KEY). Running with Demo Provider fallback.",
+                model_name=self.model_name,
+            )
+
+        if self.last_response_was_fallback:
+            reason = self.last_fallback_reason or "Live AI request unavailable"
+            return ProviderStatus(
+                name="gemini (Demo Fallback)",
+                is_connected=False,
+                is_demo=True,
+                status_message=f"Gemini fell back to Demo Mode ({reason}).",
+                model_name=self.model_name,
+            )
+
+        return ProviderStatus(
+            name="gemini",
+            is_connected=True,
+            is_demo=False,
+            status_message="Connected to gemini API (API key configured, redacted)",
+            model_name=self.model_name,
+        )
+
+    def _build_contents(
+        self,
+        conversation_history: List[Dict[str, str]],
+        user_message: str,
+    ) -> List[Dict[str, Any]]:
+        """
+        Convert ConversationManager turn history into Gemini `contents` blocks.
+
+        Ensures:
+        - Roles map strictly to `'user'` or `'model'`.
+        - Consecutive identical roles are merged into multi-part blocks.
+        - A leading `'model'` opening greeting is preceded by a minimal `'user'` anchor
+          so `contents` always begins with `'user'` while preserving opening context.
+        """
+        raw_turns: List[Tuple[str, str]] = []
+        for msg in conversation_history:
+            if not isinstance(msg, dict):
+                continue
+            role = str(msg.get("role", "")).strip().lower()
+            content = str(msg.get("content", "")).strip()
+            if not content:
+                continue
+            if role == "assistant":
+                raw_turns.append(("model", content))
+            elif role == "user":
+                raw_turns.append(("user", content))
+
+        clean_user_msg = user_message.strip() if user_message else ""
+        if clean_user_msg:
+            raw_turns.append(("user", clean_user_msg))
+
+        contents: List[Dict[str, Any]] = []
+        for gemini_role, text in raw_turns:
+            if contents and contents[-1]["role"] == gemini_role:
+                contents[-1]["parts"].append({"text": text})
+            else:
+                contents.append({"role": gemini_role, "parts": [{"text": text}]})
+
+        if contents and contents[0]["role"] == "model":
+            contents.insert(
+                0,
+                {
+                    "role": "user",
+                    "parts": [{"text": "Let's begin the practice session."}],
+                },
+            )
+
+        return contents
+
+    def _build_payload(
+        self,
+        system_prompt: str,
+        conversation_history: List[Dict[str, str]],
+        user_message: str,
+    ) -> Dict[str, Any]:
+        """Build the official camelCase Gemini `generateContent` REST payload."""
+        payload: Dict[str, Any] = {
+            "contents": self._build_contents(conversation_history, user_message),
+            "generationConfig": {
+                "temperature": 0.7,
+                "maxOutputTokens": 350,
+            },
+        }
+        if system_prompt and system_prompt.strip():
+            payload["systemInstruction"] = {
+                "parts": [{"text": system_prompt.strip()}]
+            }
+        return payload
+
+    def _extract_response_text(self, result: Any) -> Tuple[str, Optional[str]]:
+        """Extract generated text from a Gemini `generateContent` JSON response."""
+        if not isinstance(result, dict):
+            return "", "Malformed API response structure"
+
+        candidates = result.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            prompt_feedback = result.get("promptFeedback")
+            if isinstance(prompt_feedback, dict) and prompt_feedback.get("blockReason"):
+                return "", f"Response blocked ({prompt_feedback['blockReason']})"
+            return "", "No candidates returned by Gemini"
+
+        first_candidate = candidates[0]
+        if not isinstance(first_candidate, dict):
+            return "", "Malformed candidate object in Gemini response"
+
+        content_obj = first_candidate.get("content")
+        parts = content_obj.get("parts") if isinstance(content_obj, dict) else None
+
+        text_chunks: List[str] = []
+        if isinstance(parts, list):
+            for part in parts:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    text_chunks.append(part["text"])
+
+        combined = "".join(text_chunks).strip()
+        if combined:
+            return combined, None
+
+        finish_reason = first_candidate.get("finishReason")
+        if finish_reason:
+            return "", f"Empty response ({finish_reason})"
+        return "", "Empty response received from Gemini"
+
+    def _fallback_to_demo(
+        self,
+        reason: str,
+        system_prompt: str,
+        conversation_history: List[Dict[str, str]],
+        user_message: str,
+        scenario_context: Dict[str, Any],
+    ) -> str:
+        """Record sanitized fallback metadata and return only the clean DemoProvider text."""
+        self.last_response_was_fallback = True
+        self.last_fallback_reason = self._redact_secret(reason)
+        return self._demo_fallback.generate_roleplay_response(
+            system_prompt,
+            conversation_history,
+            user_message,
+            scenario_context,
+        )
+
+    def generate_roleplay_response(
+        self,
+        system_prompt: str,
+        conversation_history: List[Dict[str, str]],
+        user_message: str,
+        scenario_context: Dict[str, Any],
+    ) -> str:
+        """
+        Execute a native Gemini `generateContent` request.
+        On error, updates fallback metadata and returns clean DemoProvider output.
+        """
+        if not self.api_key or not self.api_key.strip():
+            logger.info("No API key configured for GeminiProvider; using DemoProvider fallback.")
+            return self._fallback_to_demo(
+                "No API key configured",
+                system_prompt,
+                conversation_history,
+                user_message,
+                scenario_context,
+            )
+
+        if not user_message or not user_message.strip():
+            return self._fallback_to_demo(
+                "Empty user input",
+                system_prompt,
+                conversation_history,
+                user_message,
+                scenario_context,
+            )
+
+        url = f"{self.base_url.rstrip('/')}/models/{self.model_name}:generateContent"
+        payload_bytes = json.dumps(
+            self._build_payload(system_prompt, conversation_history, user_message)
+        ).encode("utf-8")
+
+        req = urllib.request.Request(
+            url,
+            data=payload_bytes,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": self.api_key,
+            },
+            method="POST",
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                result = json.loads(resp.read().decode("utf-8"))
+
+            text, err_reason = self._extract_response_text(result)
+            if not text:
+                logger.warning("Gemini API returned unusable content: %s", err_reason)
+                return self._fallback_to_demo(
+                    err_reason or "Empty response received",
+                    system_prompt,
+                    conversation_history,
+                    user_message,
+                    scenario_context,
+                )
+
+            self.last_response_was_fallback = False
+            self.last_fallback_reason = None
+            return text
+
+        except urllib.error.HTTPError as e:
+            logger.error("HTTP error calling Gemini API: status %s", e.code)
+            return self._fallback_to_demo(
+                f"HTTP {e.code} error",
+                system_prompt,
+                conversation_history,
+                user_message,
+                scenario_context,
+            )
+        except (TimeoutError, socket.timeout):
+            logger.error("Gemini API request timed out.")
+            return self._fallback_to_demo(
+                "Request timed out",
+                system_prompt,
+                conversation_history,
+                user_message,
+                scenario_context,
+            )
+        except urllib.error.URLError as e:
+            safe_reason = self._redact_secret(str(getattr(e, "reason", "Network error")))
+            logger.error("Network error calling Gemini API (%s): %s", type(e).__name__, safe_reason)
+            return self._fallback_to_demo(
+                "Network connection error",
+                system_prompt,
+                conversation_history,
+                user_message,
+                scenario_context,
+            )
+        except json.JSONDecodeError:
+            logger.error("Gemini API returned malformed JSON response.")
+            return self._fallback_to_demo(
+                "Malformed JSON response",
+                system_prompt,
+                conversation_history,
+                user_message,
+                scenario_context,
+            )
+        except Exception as e:
+            safe_err = self._redact_secret(str(e))
+            logger.error(
+                "Unexpected error communicating with Gemini API (%s): %s",
+                type(e).__name__,
+                safe_err,
+            )
+            return self._fallback_to_demo(
+                f"{type(e).__name__} error",
+                system_prompt,
+                conversation_history,
+                user_message,
+                scenario_context,
+            )
+
+
 def get_ai_provider(
     env_path: Optional[Union[str, Path]] = None,
     secrets_mapping: Optional[Mapping[str, Any]] = None,
@@ -350,16 +662,23 @@ def get_ai_provider(
     """
     Factory function returning the active AI provider using strict precedence:
     OS environment variables -> Streamlit Secrets -> `<project_root>/.env` -> defaults.
+    Resolves configuration via `validate_ai_config` without mutating `os.environ`.
     """
     config = validate_ai_config(
         require_api_key=True,
         env_path=env_path,
         secrets_mapping=secrets_mapping,
     )
-    load_ai_environment(env_path=env_path)
 
     if config.provider_name == "demo":
         return DemoProvider()
+
+    if config.provider_name == "gemini":
+        return GeminiProvider(
+            api_key=config.api_key,
+            model_name=config.model_name,
+            base_url=config.base_url,
+        )
 
     return RealAIProvider(
         api_key=config.api_key,

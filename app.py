@@ -313,6 +313,13 @@ def reset_voice_state() -> None:
         pass
 
 
+def _clear_provider_fallback_state(ai_provider: Any) -> None:
+    """Reset transient Demo Mode fallback metadata when starting or leaving a session."""
+    if ai_provider is not None and hasattr(ai_provider, "last_response_was_fallback"):
+        ai_provider.last_response_was_fallback = False
+        ai_provider.last_fallback_reason = None
+
+
 def render_sidebar() -> None:
     """Render the sidebar navigation and application status."""
     ai_provider = st.session_state.ai_provider
@@ -422,6 +429,11 @@ def render_home_page(scenario_mgr: ScenarioManager) -> None:
                     st.session_state.active_session = None
                     st.session_state.current_analysis = None
                     st.session_state.current_evaluation = None
+                    _clear_provider_fallback_state(st.session_state.get("ai_provider"))
+                    if st.session_state.get("conversation_manager") is not None:
+                        _clear_provider_fallback_state(
+                            getattr(st.session_state.conversation_manager, "ai_provider", None)
+                        )
                     st.session_state.nav_page = "Practice"
                     st.rerun()
 
@@ -553,6 +565,7 @@ def render_practice_page(scenario_mgr: ScenarioManager) -> None:
                 st.session_state.saved_session_id = None
                 st.session_state.last_tts_audio = None
                 st.session_state.session_voice_metrics_list = []
+                _clear_provider_fallback_state(conv_mgr.ai_provider)
                 reset_voice_state()
                 st.rerun()
 
@@ -575,6 +588,7 @@ def render_practice_page(scenario_mgr: ScenarioManager) -> None:
                 st.session_state.saved_session_id = None
                 st.session_state.last_tts_audio = None
                 st.session_state.session_voice_metrics_list = []
+                _clear_provider_fallback_state(conv_mgr.ai_provider)
                 reset_voice_state()
                 st.rerun()
             return
@@ -611,6 +625,7 @@ def render_practice_page(scenario_mgr: ScenarioManager) -> None:
                 st.session_state.saved_session_id = None
                 st.session_state.last_tts_audio = None
                 st.session_state.session_voice_metrics_list = []
+                _clear_provider_fallback_state(conv_mgr.ai_provider)
                 reset_voice_state()
                 st.rerun()
         with ctrl_c2:
@@ -628,6 +643,7 @@ def render_practice_page(scenario_mgr: ScenarioManager) -> None:
                 st.session_state.saved_session_id = None
                 st.session_state.last_tts_audio = None
                 st.session_state.session_voice_metrics_list = []
+                _clear_provider_fallback_state(conv_mgr.ai_provider)
                 reset_voice_state()
                 st.rerun()
 
@@ -663,6 +679,12 @@ def render_practice_page(scenario_mgr: ScenarioManager) -> None:
                 with st.chat_message("user", avatar="👤"):
                     st.markdown("**You**")
                     st.markdown(msg.content)
+
+        if getattr(conv_mgr.ai_provider, "last_response_was_fallback", False):
+            fallback_reason = getattr(conv_mgr.ai_provider, "last_fallback_reason", None) or "Live AI request unavailable"
+            st.warning(
+                f"Live AI fallback active: The latest reply was generated in Demo Mode ({fallback_reason})."
+            )
 
         # Active Chat Input (when session is active)
         if session.is_active():
@@ -1989,12 +2011,12 @@ def render_settings_page(ai_provider) -> None:
     with st.expander("📄 Environment Configuration Template (.env.example)"):
         st.code(
             """# Pitch Practice Partner - Environment Configuration
-# Supported providers: demo, openai, openai-compatible
-# (Native Gemini and Anthropic APIs are not supported)
-AI_PROVIDER=openai
+# Supported providers: demo, openai, openai-compatible, gemini
+# (Native Anthropic API is not supported)
+AI_PROVIDER=demo
 AI_API_KEY=your_api_key_here
-AI_MODEL=gpt-4o-mini
-AI_BASE_URL=https://api.openai.com/v1
+# AI_MODEL=gpt-4o-mini      # or gemini-3.8-flash for gemini
+# AI_BASE_URL=https://api.openai.com/v1
 """,
             language="bash",
         )

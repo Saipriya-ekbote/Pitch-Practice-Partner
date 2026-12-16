@@ -77,7 +77,8 @@ def test_src_ai_package_exports():
     assert issubclass(DemoProvider, AIProvider)
     assert "openai" in SUPPORTED_REAL_PROVIDERS
     assert "openai-compatible" in SUPPORTED_REAL_PROVIDERS
-    assert "gemini" not in SUPPORTED_AI_PROVIDERS
+    assert "gemini" in SUPPORTED_REAL_PROVIDERS
+    assert "gemini" in SUPPORTED_AI_PROVIDERS
     assert "anthropic" not in SUPPORTED_AI_PROVIDERS
 
 
@@ -202,9 +203,9 @@ def test_missing_model_configuration_raises_error(tmp_path, monkeypatch, clean_a
     assert "sk-secret-value-abc123" not in str(exc_compat.value)
 
 
-@pytest.mark.parametrize("bad_provider", ["gemini", "anthropic", "cohere", "bedrock"])
+@pytest.mark.parametrize("bad_provider", ["anthropic", "cohere", "bedrock"])
 def test_unsupported_provider_raises_clear_error(tmp_path, monkeypatch, clean_ai_env, bad_provider):
-    """Verify unsupported providers (including gemini/anthropic) fail clearly without leaking secrets."""
+    """Verify unsupported providers (including anthropic) fail clearly without leaking secrets."""
     secret = "sk-super-secret-do-not-leak-98765"
     monkeypatch.setenv("AI_PROVIDER", bad_provider)
     monkeypatch.setenv("AI_API_KEY", secret)
@@ -351,7 +352,7 @@ def test_api_key_never_appears_in_errors_or_logs(caplog):
 def test_app_init_session_state_handles_invalid_ai_config_gracefully(monkeypatch, clean_ai_env):
     """Verify app startup falls back safely to DemoProvider and records a secret-free config notice."""
     secret = "sk-app-init-secret-12345"
-    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("AI_PROVIDER", "anthropic")
     monkeypatch.setenv("AI_API_KEY", secret)
 
     class _DummyState(dict):
@@ -367,7 +368,7 @@ def test_app_init_session_state_handles_invalid_ai_config_gracefully(monkeypatch
 
     assert isinstance(dummy_ss.ai_provider, DemoProvider)
     assert dummy_ss.ai_config_error is not None
-    assert "gemini" in dummy_ss.ai_config_error.lower()
+    assert "anthropic" in dummy_ss.ai_config_error.lower()
     assert secret not in dummy_ss.ai_config_error
 
 

@@ -5,10 +5,11 @@ Configuration precedence (highest to lowest):
 1. OS environment variables (`os.environ`)
 2. Streamlit Secrets (`st.secrets`, top-level `AI_*` keys or `[ai]` section)
 3. Project-root `.env` file (`<project_root>/.env`)
-4. Application defaults (`AI_PROVIDER=demo`, OpenAI default model/base URL)
+4. Application defaults (`AI_PROVIDER=demo`, provider-specific default model/base URL)
 """
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,11 +23,15 @@ DEFAULT_ENV_PATH = PROJECT_ROOT / ".env"
 
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 AI_CONFIG_KEYS: Tuple[str, ...] = ("AI_PROVIDER", "AI_API_KEY", "AI_MODEL", "AI_BASE_URL")
-SUPPORTED_REAL_PROVIDERS: Tuple[str, ...] = ("openai", "openai-compatible")
-SUPPORTED_AI_PROVIDERS: Tuple[str, ...] = ("demo", "openai", "openai-compatible")
-UNSUPPORTED_NATIVE_PROVIDERS: Tuple[str, ...] = ("gemini", "anthropic")
+SUPPORTED_REAL_PROVIDERS: Tuple[str, ...] = ("openai", "openai-compatible", "gemini")
+SUPPORTED_AI_PROVIDERS: Tuple[str, ...] = ("demo", "openai", "openai-compatible", "gemini")
+UNSUPPORTED_NATIVE_PROVIDERS: Tuple[str, ...] = ("anthropic",)
+
+_GEMINI_MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 # Tracks AI_* variables injected into os.environ by load_ai_environment() so that
 # Streamlit Secrets continue taking precedence over .env values even if load_ai_environment()
@@ -174,6 +179,33 @@ def _get_true_os_env_value(key: str) -> Optional[str]:
     return val
 
 
+def resolve_ai_setting_with_source(
+    key: str,
+    explicit_value: Optional[str] = None,
+    *,
+    secrets_map: Optional[Mapping[str, str]] = None,
+    dotenv_map: Optional[Mapping[str, str]] = None,
+) -> Tuple[Optional[str], str]:
+    """
+    Resolve an AI configuration setting and its provenance source using strict precedence:
+    explicit argument -> OS env -> Streamlit Secrets -> .env -> default.
+    """
+    if explicit_value is not None:
+        return explicit_value, "argument"
+
+    os_val = _get_true_os_env_value(key)
+    if os_val is not None:
+        return os_val, "env"
+
+    if secrets_map is not None and key in secrets_map:
+        return secrets_map[key], "secrets"
+
+    if dotenv_map is not None and key in dotenv_map:
+        return dotenv_map[key], "dotenv"
+
+    return None, "default"
+
+
 def resolve_ai_setting(
     key: str,
     explicit_value: Optional[str] = None,
@@ -181,24 +213,14 @@ def resolve_ai_setting(
     secrets_map: Optional[Mapping[str, str]] = None,
     dotenv_map: Optional[Mapping[str, str]] = None,
 ) -> Optional[str]:
-    """
-    Resolve a single AI configuration setting using strict precedence:
-    explicit argument -> OS env -> Streamlit Secrets -> .env -> None.
-    """
-    if explicit_value is not None:
-        return explicit_value
-
-    os_val = _get_true_os_env_value(key)
-    if os_val is not None:
-        return os_val
-
-    if secrets_map is not None and key in secrets_map:
-        return secrets_map[key]
-
-    if dotenv_map is not None and key in dotenv_map:
-        return dotenv_map[key]
-
-    return None
+    """Resolve an AI configuration setting using strict precedence."""
+    value, _ = resolve_ai_setting_with_source(
+        key,
+        explicit_value,
+        secrets_map=secrets_map,
+        dotenv_map=dotenv_map,
+    )
+    return value
 
 
 def normalize_provider_name(provider_name: Optional[str]) -> str:
@@ -213,26 +235,56 @@ def normalize_provider_name(provider_name: Optional[str]) -> str:
     return cleaned
 
 
-def _validate_base_url(base_url: str) -> str:
+def _validate_base_url(base_url: str, default_hint: str = DEFAULT_OPENAI_BASE_URL) -> str:
     """Validate that a base URL is a well-formed http(s) URL."""
     cleaned = base_url.strip()
     if not cleaned:
         raise AIConfigurationError(
             "AI_BASE_URL cannot be empty. Provide a valid http:// or https:// URL "
-            "(for example, https://api.openai.com/v1), or omit AI_BASE_URL when using AI_PROVIDER=openai."
+            f"(for example, {default_hint}), or omit AI_BASE_URL to use the provider default."
         )
     if any(ch.isspace() for ch in cleaned):
         raise AIConfigurationError(
             "Invalid AI_BASE_URL: URL must not contain whitespace. "
-            "Use a valid http:// or https:// endpoint such as https://api.openai.com/v1."
+            f"Use a valid http:// or https:// endpoint such as {default_hint}."
         )
     parsed = urlparse(cleaned)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
         raise AIConfigurationError(
             f"Invalid AI_BASE_URL '{cleaned}'. Expected a valid http:// or https:// URL "
-            "(for example, https://api.openai.com/v1)."
+            f"(for example, {default_hint})."
         )
     return cleaned.rstrip("/")
+
+
+def _validate_gemini_model(raw_model: Optional[str]) -> str:
+    """Validate and normalize a Gemini model identifier for URL path safety."""
+    if raw_model is None:
+        return DEFAULT_GEMINI_MODEL
+
+    cleaned = raw_model.strip()
+    if not cleaned:
+        raise AIConfigurationError(
+            "AI_MODEL cannot be empty when AI_PROVIDER='gemini'. "
+            f"Set AI_MODEL (for example, AI_MODEL={DEFAULT_GEMINI_MODEL}) or omit it to use the default."
+        )
+    if cleaned.lower().startswith("models/"):
+        cleaned = cleaned[len("models/"):].strip()
+
+    if not cleaned or not _GEMINI_MODEL_PATTERN.fullmatch(cleaned) or ".." in cleaned:
+        raise AIConfigurationError(
+            f"Invalid AI_MODEL '{raw_model.strip()}' for AI_PROVIDER='gemini'. "
+            f"Provide a valid Gemini model ID such as '{DEFAULT_GEMINI_MODEL}'."
+        )
+    return cleaned
+
+
+def _is_incompatible_openai_url(url: str) -> bool:
+    """Detect whether a base URL targets OpenAI or an OpenAI /chat/completions endpoint."""
+    parsed = urlparse(url)
+    host = parsed.netloc.lower()
+    path = parsed.path.lower().rstrip("/")
+    return host == "api.openai.com" or host.endswith(".openai.com") or path.endswith("/chat/completions")
 
 
 def validate_ai_config(
@@ -254,7 +306,7 @@ def validate_ai_config(
     secrets_map = read_streamlit_secrets(secrets_mapping=secrets_mapping)
     dotenv_map = _read_dotenv_ai_values(env_path=env_path)
 
-    raw_provider = resolve_ai_setting(
+    raw_provider, provider_source = resolve_ai_setting_with_source(
         "AI_PROVIDER",
         provider_name,
         secrets_map=secrets_map,
@@ -266,15 +318,15 @@ def validate_ai_config(
         if normalized_provider in UNSUPPORTED_NATIVE_PROVIDERS:
             raise AIConfigurationError(
                 f"Unsupported AI_PROVIDER '{normalized_provider}'. Native '{normalized_provider}' API "
-                "requests are not implemented in Pitch Practice Partner; only 'demo', 'openai', and "
-                "OpenAI-compatible '/chat/completions' endpoints ('openai-compatible') are supported. "
+                "requests are not implemented in Pitch Practice Partner; only 'demo', 'openai', "
+                "'openai-compatible', and 'gemini' are supported. "
                 "Set AI_PROVIDER=demo for offline Demo Mode, or configure AI_PROVIDER=openai-compatible "
                 "with an OpenAI-compatible AI_BASE_URL and AI_MODEL."
             )
         raise AIConfigurationError(
             f"Unsupported AI_PROVIDER '{normalized_provider}'. Supported providers are: "
             f"{', '.join(SUPPORTED_AI_PROVIDERS)}. Set AI_PROVIDER=demo for offline Demo Mode, "
-            "or use AI_PROVIDER=openai with AI_API_KEY."
+            "or use AI_PROVIDER=openai or AI_PROVIDER=gemini with AI_API_KEY."
         )
 
     if normalized_provider == "demo":
@@ -318,6 +370,8 @@ def validate_ai_config(
                     "AI_MODEL cannot be empty when AI_PROVIDER='openai'. "
                     f"Set AI_MODEL (for example, AI_MODEL={DEFAULT_OPENAI_MODEL}) or omit it to use the default."
                 )
+    elif normalized_provider == "gemini":
+        clean_model = _validate_gemini_model(raw_model)
     else:  # openai-compatible
         if raw_model is None or not raw_model.strip():
             raise AIConfigurationError(
@@ -327,7 +381,7 @@ def validate_ai_config(
         clean_model = raw_model.strip()
 
     # Resolve base URL (distinguish unset from explicitly blank)
-    raw_base = resolve_ai_setting(
+    raw_base, base_source = resolve_ai_setting_with_source(
         "AI_BASE_URL",
         base_url,
         secrets_map=secrets_map,
@@ -338,7 +392,27 @@ def validate_ai_config(
         if raw_base is None:
             clean_base = DEFAULT_OPENAI_BASE_URL
         else:
-            clean_base = _validate_base_url(raw_base)
+            clean_base = _validate_base_url(raw_base, DEFAULT_OPENAI_BASE_URL)
+    elif normalized_provider == "gemini":
+        if raw_base is None:
+            clean_base = DEFAULT_GEMINI_BASE_URL
+        else:
+            # Prevent a leftover OpenAI default URL in .env from breaking or receiving keys
+            # when AI_PROVIDER=gemini was configured in a higher-priority source.
+            if (
+                base_source == "dotenv"
+                and provider_source in {"argument", "env", "secrets"}
+                and raw_base.strip().rstrip("/") == DEFAULT_OPENAI_BASE_URL
+            ):
+                clean_base = DEFAULT_GEMINI_BASE_URL
+            else:
+                clean_base = _validate_base_url(raw_base, DEFAULT_GEMINI_BASE_URL)
+                if _is_incompatible_openai_url(clean_base):
+                    raise AIConfigurationError(
+                        f"Incompatible AI_BASE_URL '{clean_base}' for AI_PROVIDER='gemini'. "
+                        "Remove or unset the OpenAI AI_BASE_URL, or set it to Gemini's base URL "
+                        f"({DEFAULT_GEMINI_BASE_URL})."
+                    )
     else:  # openai-compatible
         if raw_base is None or not raw_base.strip():
             raise AIConfigurationError(
@@ -346,7 +420,7 @@ def validate_ai_config(
                 "Provide a valid OpenAI-compatible http:// or https:// base URL in AI_BASE_URL "
                 "(for example, http://localhost:11434/v1)."
             )
-        clean_base = _validate_base_url(raw_base)
+        clean_base = _validate_base_url(raw_base, "http://localhost:11434/v1")
 
     return AIConfig(
         provider_name=normalized_provider,
